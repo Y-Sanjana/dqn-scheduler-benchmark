@@ -3,3 +3,5 @@ __pycache__/
 /dataset_analysis.ipynb
 /scheduler_results/*.pt
 /scheduler_results/scenarios.npz
+/scheduler_pilot/*.pt
+/scheduler_pilot/scenarios.npz

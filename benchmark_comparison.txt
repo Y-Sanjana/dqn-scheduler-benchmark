@@ -1,0 +1,70 @@
+COMPUTE-SCHEDULING DQN BENCHMARK RESULTS
+
+Original benchmark
+==================
+Training scenarios used: 280 of 280
+Validation scenarios: 60 | Held-out test scenarios: 60
+Episodes per seed: 240 | Seeds: 11, 22, 33
+
+Policy                    Mean return   Seed SD Seed means (in order)
+Random                        -121.98      6.10 -130.40, -119.38, -116.16
+DQN                             27.11      0.14 27.26, 27.15, 26.93
+Dueling DQN                     27.16      0.49 26.81, 27.84, 26.82
+Attention Dueling DQN           27.60      0.15 27.55, 27.80, 27.44
+
+Attention minus plain Dueling DQN: +0.44 return points
+Paired 95% bootstrap interval: [-0.25, +1.22]
+
+Rule-based and operational metrics were first recorded in the CPU pilot.
+
+Mean attention weights on held-out states
+  queue: 30.93%
+  incoming jobs: 20.06%
+  job complexity: 12.55%
+  energy price: 9.14%
+  previous profile: 10.75%
+  time: 16.57%
+
+Source: scheduler_results/evaluation.json
+
+48-scenario CPU pilot
+=====================
+Training scenarios used: 48 of 280
+Validation scenarios: 60 | Held-out test scenarios: 60
+Episodes per seed: 100 | Seeds: 11, 22, 33, 44, 55
+
+Policy                    Mean return   Seed SD Seed means (in order)
+Random                        -119.36      6.11 -130.40, -119.38, -116.16, -111.97, -118.89
+Rule-based                      28.83      0.00 28.83, 28.83, 28.83, 28.83, 28.83
+DQN                             25.18      0.86 25.16, 24.54, 24.99, 24.42, 26.81
+Dueling DQN                     25.30      0.58 24.77, 25.52, 25.12, 24.76, 26.30
+Attention Dueling DQN           24.94      1.48 25.34, 25.72, 22.60, 24.10, 26.93
+
+Attention minus plain Dueling DQN: -0.35 return points
+Paired 95% bootstrap interval: [-1.60, +0.65]
+
+Held-out operational metrics (averaged across seeds and scenarios)
+Policy                    Avg queue  Drops/episode  Energy/episode
+Random                        7.652         10.527          90.113
+Rule-based                    1.360          0.083          92.208
+DQN                           1.387          0.083          96.735
+Dueling DQN                   1.366          0.083          97.083
+Attention Dueling DQN         1.380          0.083          97.235
+Energy is in simulator units.
+
+Mean attention weights on held-out states
+  queue: 32.17%
+  incoming jobs: 23.46%
+  job complexity: 13.51%
+  energy price: 9.98%
+  previous profile: 9.09%
+  time: 11.79%
+
+Source: scheduler_pilot/evaluation.json
+
+Comparison across runs
+======================
+The original run used more training scenarios and episodes and fewer seeds.
+Both runs used the same held-out scenario partition.
+Both attention-versus-dueling intervals include zero.
+The rule-based policy had the highest mean return in the CPU pilot.

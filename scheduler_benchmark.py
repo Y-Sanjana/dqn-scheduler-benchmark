@@ -23,6 +23,7 @@ class Scheduler:
     def __init__(self, scenario):
         self.scenario = scenario
         self.time = self.queue = self.previous = 0
+        self.queue_total = self.dropped_total = self.energy_total = 0
 
     def state(self):
         return np.array([self.queue, *self.scenario[self.time], self.previous,
@@ -35,6 +36,9 @@ class Scheduler:
         backlog -= served
         dropped = max(0, backlog - 24)
         self.queue = min(backlog, 24)
+        self.queue_total += self.queue
+        self.dropped_total += dropped
+        self.energy_total += POWER[action]
         reward = (served - 0.5 * self.queue - 2 * dropped
                   - 0.75 * POWER[action] * price - 0.15 * abs(action - self.previous))
         self.previous = action
@@ -100,22 +104,38 @@ class Network(nn.Module):
         return advantage
 
 
+def rule_action(state):
+    queue, incoming, complexity, price, previous, _ = state
+    served = np.minimum(queue + incoming, np.floor(CAPACITY / complexity))
+    backlog = queue + incoming - served
+    dropped = np.maximum(backlog - 24, 0)
+    score = (served - 0.5 * np.minimum(backlog, 24) - 2 * dropped
+             - 0.75 * POWER * price - 0.15 * np.abs(np.arange(3) - previous))
+    return int(np.argmax(score))
+
+
 @torch.no_grad()
-def evaluate(model, split, normalize, seed):
+def evaluate(model, split, normalize, seed, *, use_rule=False):
     rng = np.random.default_rng(seed)
-    returns, weights = [], []
+    returns, weights, outcomes = [], [], []
     for scenario in split:
         env = Scheduler(scenario)
         total = 0
         for _ in range(HORIZON):
-            state = torch.from_numpy(normalize(env.state()))
-            action = int(rng.integers(3)) if model is None else int(model(state).argmax())
-            if model is not None and model.attention is not None:
-                weights.append(model.weights(state).numpy())
+            if use_rule:
+                action = rule_action(env.state())
+            elif model is None:
+                action = int(rng.integers(3))
+            else:
+                state = torch.from_numpy(normalize(env.state()))
+                action = int(model(state).argmax())
+                if model.attention is not None:
+                    weights.append(model.weights(state).numpy())
             _, reward, _ = env.step(action)
             total += reward
         returns.append(total)
-    return returns, np.mean(weights, axis=0).tolist() if weights else None
+        outcomes.append([env.queue_total / HORIZON, env.dropped_total, env.energy_total])
+    return returns, np.mean(weights, axis=0).tolist() if weights else None, outcomes
 
 
 def train(name, split, validation, normalize, seed, episodes, out):
@@ -194,7 +214,7 @@ def plots(histories, results, weights, out):
         fig.savefig(out / f"{key}.png", dpi=150)
         plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = plt.subplots(figsize=(10, 4))
     names = list(results)
     means = np.array([[np.mean(run) for run in results[name]] for name in names])
     ax.bar(names, means.mean(1), yerr=means.std(1), capsize=4)
@@ -216,32 +236,44 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--episodes", type=int, default=240)
     parser.add_argument("--seeds", type=int, nargs="+", default=[11, 22, 33])
+    parser.add_argument("--train-scenarios", type=int, default=280)
     parser.add_argument("--out", type=Path, default=Path("scheduler_results"))
     args = parser.parse_args()
     if args.episodes < 1 or len(set(args.seeds)) != len(args.seeds):
         parser.error("Use at least one episode and distinct seeds.")
+    if not 1 <= args.train_scenarios <= 280:
+        parser.error("--train-scenarios must be between 1 and 280.")
     torch.set_num_threads(1)
     args.out.mkdir(parents=True, exist_ok=False)
     data, ids = scenarios()
     split = {name: data[index] for name, index in ids.items()}
     assert np.isfinite(data).all()
     assert len(set(np.concatenate(list(ids.values())))) == len(data)
-    mean, std = fit_normalization(split["train"])
+    selected_ids = ids["train"][:args.train_scenarios]
+    selected_train = data[selected_ids]
+    mean, std = fit_normalization(selected_train)
 
     def normalize(state):
         return (state - mean) / std
 
-    np.savez_compressed(args.out / "scenarios.npz", scenarios=data, **ids, mean=mean, std=std)
-    results = {name: [] for name in ["Random", *MODELS]}
+    np.savez_compressed(args.out / "scenarios.npz", scenarios=data, **ids,
+                        selected_train=selected_ids, mean=mean, std=std)
+    results = {name: [] for name in ["Random", "Rule-based", *MODELS]}
+    outcomes = {name: [] for name in results}
     weights, histories = [], {name: [] for name in MODELS}
     for seed in args.seeds:
-        results["Random"].append(evaluate(None, split["test"], normalize, seed)[0])
+        for baseline in ("Random", "Rule-based"):
+            returns, _, measures = evaluate(None, split["test"], normalize, seed,
+                                            use_rule=baseline == "Rule-based")
+            results[baseline].append(returns)
+            outcomes[baseline].append(measures)
         for name in MODELS:
-            model, history = train(name, split["train"], split["validation"], normalize,
+            model, history = train(name, selected_train, split["validation"], normalize,
                                    seed, args.episodes, args.out)
             histories[name].append(history)
-            returns, attention = evaluate(model, split["test"], normalize, seed)
+            returns, attention, measures = evaluate(model, split["test"], normalize, seed)
             results[name].append(returns)
+            outcomes[name].append(measures)
             if attention is not None:
                 weights.append(attention)
             print(f"{name}, seed {seed}, test return {np.mean(returns):.2f}", flush=True)
@@ -250,6 +282,8 @@ def main():
         means = np.mean(runs, axis=1)
         summary[name] = {"mean": float(means.mean()), "seed_sd": float(means.std()),
                          "seed_means": means.tolist()}
+        summary[name].update(zip(["mean_queue", "dropped_jobs_per_episode",
+                                  "energy_per_episode"], np.mean(outcomes[name], axis=(0, 1)).tolist()))
     paired = np.asarray(results[MODELS[2]]) - np.asarray(results[MODELS[1]])
     bootstrap_rng = np.random.default_rng(9)
     seed_samples = bootstrap_rng.integers(len(args.seeds), size=(5000, len(args.seeds), 1))
@@ -258,6 +292,8 @@ def main():
     metadata = {"data_shape": list(data.shape), "missing_values": int(np.isnan(data).sum()),
                 "scenario_features": FEATURES[1:4], "state_features": FEATURES,
                 "split_counts": {name: len(index) for name, index in ids.items()},
+                "selected_training_scenarios": len(selected_ids),
+                "selected_training_ids": selected_ids.tolist(),
                 "episodes": args.episodes, "seeds": args.seeds, "learning_rate": 0.001,
                 "batch_size": 64, "discount": 0.98, "target_update_interval": 100,
                 "attention_minus_dueling": {"mean": float(paired.mean()),
